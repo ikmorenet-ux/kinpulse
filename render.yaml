@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: kinpulse-birthday-radar
+    env: docker
+    plan: free
+    region: oregon
+    disk:
+      name: kinpulse-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: 3456
+      - key: DB_PATH
+        value: /data/kinpulse.db

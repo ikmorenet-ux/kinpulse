@@ -1,0 +1,5 @@
+# KinPulse Git Ignore
+cloudflared.exe
+*.log
+.gemini/
+Thumbs.db

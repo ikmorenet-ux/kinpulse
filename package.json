@@ -1,0 +1,21 @@
+{
+  "name": "kinpulse-sibling-birthday-radar",
+  "version": "1.0.0",
+  "description": "Sibling Birthday Reminder with 2-day lead stealth alerts and guaranteed celebrant exclusion",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [
+    "birthday-reminder",
+    "siblings",
+    "family",
+    "whatsapp",
+    "email",
+    "sms",
+    "scheduler"
+  ],
+  "author": "Antigravity",
+  "license": "MIT"
+}
