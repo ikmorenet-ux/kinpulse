@@ -197,7 +197,7 @@ async function loadAllData() {
   } catch (err) {
     console.warn('Backend server not reachable, switching to local offline mode with persisted storage.');
     state.isOfflineMode = true;
-    state.isCreator = getCreatorPin() === '7777';
+    state.isCreator = getCreatorPin() === (localStorage.getItem('kinpulse_offline_pin') || '7777');
 
     // Load from LocalStorage
     const localSiblings = localStorage.getItem('kinpulse_siblings');
@@ -587,7 +587,7 @@ function renderSiblings() {
             <button onclick="requireCreator(() => editSibling('${s.id}'))" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer" title="Edit sibling (Creator only)">
               <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
             </button>
-            <button onclick="requireCreator(() => deleteSibling('${s.id}', '${s.name}'))" class="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition cursor-pointer" title="Delete sibling (Creator only)">
+            <button onclick="requireCreator(() => deleteSibling('${s.id}'))" class="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition cursor-pointer" title="Delete sibling (Creator only)">
               <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
             </button>
           </div>
@@ -907,6 +907,32 @@ function editSibling(id) {
   modal.classList.add('modal-open');
 }
 
+async function creatorFetchJson(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      ...getAuthHeaders(),
+      ...(options.headers || {})
+    }
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (response.status === 401) {
+    localStorage.removeItem('kinpulse_creator_pin');
+    state.isCreator = false;
+    renderCreatorPill();
+    openPinModal();
+    throw new Error(data.error || 'Creator Passcode required.');
+  }
+
+  if (!response.ok || !data.success) {
+    throw new Error(data.error || 'Request failed');
+  }
+
+  return data;
+}
+
 async function handleSiblingSubmit(event) {
   event.preventDefault();
 
@@ -940,14 +966,10 @@ async function handleSiblingSubmit(event) {
     } else {
       const url = id ? `${API_BASE}/api/siblings/${id}` : `${API_BASE}/api/siblings`;
       const method = id ? 'PUT' : 'POST';
-
-      const res = await fetch(url, {
+      await creatorFetchJson(url, {
         method,
-        headers: getAuthHeaders(),
         body: JSON.stringify(payload)
-      }).then(r => r.json());
-
-      if (!res.success) throw new Error(res.error || 'Failed to save');
+      });
     }
 
     closeSiblingModal();
@@ -959,7 +981,9 @@ async function handleSiblingSubmit(event) {
   }
 }
 
-async function deleteSibling(id, name) {
+async function deleteSibling(id, providedName) {
+  const sibling = state.siblings.find(s => s.id === id);
+  const name = providedName || sibling?.name || 'this sibling';
   if (!confirm(`Are you sure you want to remove ${name} from your sibling circle?`)) return;
 
   try {
@@ -967,17 +991,15 @@ async function deleteSibling(id, name) {
       state.siblings = state.siblings.filter(s => s.id !== id);
       localStorage.setItem('kinpulse_siblings', JSON.stringify(state.siblings));
     } else {
-      const res = await fetch(`${API_BASE}/api/siblings/${id}`, {
-        method: 'DELETE',
-        headers: getAuthHeaders()
-      }).then(r => r.json());
-      if (!res.success) throw new Error(res.error || 'Failed to delete');
+      await creatorFetchJson(`${API_BASE}/api/siblings/${id}`, {
+        method: 'DELETE'
+      });
     }
 
     showToast(`${name} was removed`, 'info');
     await loadAllData();
   } catch (err) {
-    showToast('Failed to delete', 'error');
+    showToast(err.message || 'Failed to delete', 'error');
   }
 }
 
@@ -1358,9 +1380,8 @@ async function saveScheduleSettings() {
 
   try {
     if (!state.isOfflineMode) {
-      await fetch(`${API_BASE}/api/settings`, {
+      await creatorFetchJson(`${API_BASE}/api/settings`, {
         method: 'PUT',
-        headers: getAuthHeaders(),
         body: JSON.stringify(payload)
       });
     }
@@ -1382,9 +1403,8 @@ async function saveGatewaySettings() {
 
   try {
     if (!state.isOfflineMode) {
-      await fetch(`${API_BASE}/api/settings`, {
+      await creatorFetchJson(`${API_BASE}/api/settings`, {
         method: 'PUT',
-        headers: getAuthHeaders(),
         body: JSON.stringify(payload)
       });
     }
@@ -1402,9 +1422,8 @@ async function clearLogs() {
       state.logs = [];
       localStorage.setItem('kinpulse_logs', JSON.stringify([]));
     } else {
-      await fetch(`${API_BASE}/api/logs`, {
-        method: 'DELETE',
-        headers: getAuthHeaders()
+      await creatorFetchJson(`${API_BASE}/api/logs`, {
+        method: 'DELETE'
       });
     }
     showToast('Logs cleared', 'info');
@@ -1423,9 +1442,8 @@ async function resetSampleFamily() {
       state.logs = [];
       localStorage.setItem('kinpulse_logs', JSON.stringify([]));
     } else {
-      await fetch(`${API_BASE}/api/reset-samples`, {
-        method: 'POST',
-        headers: getAuthHeaders()
+      await creatorFetchJson(`${API_BASE}/api/reset-samples`, {
+        method: 'POST'
       });
     }
     triggerConfetti();
@@ -1519,5 +1537,179 @@ function triggerConfetti() {
       origin: { y: 0.6 },
       colors: ['#6366f1', '#f59e0b', '#ec4899', '#10b981']
     });
+  }
+}
+
+// ========================================================
+// CREATOR PASSCODE & ACCESS CONTROL
+// ========================================================
+function renderCreatorPill() {
+  const pillContainer = document.getElementById('creatorModePill');
+  const statusBadge = document.getElementById('creatorStatusBadge');
+
+  if (pillContainer) {
+    if (state.isCreator) {
+      pillContainer.innerHTML = `
+        <button type="button" onclick="lockCreatorMode()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 transition cursor-pointer font-semibold" title="Creator mode unlocked — click to lock">
+          <i data-lucide="unlock" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span>Creator Mode</span>
+        </button>
+      `;
+    } else {
+      pillContainer.innerHTML = `
+        <button type="button" onclick="openPinModal()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer font-medium" title="Unlock Creator Mode to add, edit, or delete siblings">
+          <i data-lucide="lock" class="w-3.5 h-3.5 text-amber-400"></i>
+          <span>Unlock Creator</span>
+        </button>
+      `;
+    }
+  }
+
+  if (statusBadge) {
+    if (state.isCreator) {
+      statusBadge.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+      statusBadge.textContent = '🔓 Unlocked (Creator)';
+    } else {
+      statusBadge.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-white/10';
+      statusBadge.textContent = '🔒 Locked (View Only)';
+    }
+  }
+
+  if (window.lucide) lucide.createIcons();
+}
+
+function requireCreator(callback) {
+  if (typeof callback !== 'function') return;
+
+  if (state.isCreator) {
+    callback();
+    return;
+  }
+
+  pendingCreatorCallback = callback;
+  openPinModal();
+}
+
+function openPinModal() {
+  const modal = document.getElementById('creatorPinModal');
+  const input = document.getElementById('creatorPinInput');
+  const errEl = document.getElementById('pinErrorMessage');
+
+  if (errEl) errEl.classList.add('hidden');
+  if (input) {
+    input.value = '';
+    setTimeout(() => input.focus(), 50);
+  }
+  if (modal) modal.classList.add('modal-open');
+}
+
+function closePinModal(clearPending = true) {
+  const modal = document.getElementById('creatorPinModal');
+  if (modal) modal.classList.remove('modal-open');
+  if (clearPending) pendingCreatorCallback = null;
+}
+
+function lockCreatorMode() {
+  localStorage.removeItem('kinpulse_creator_pin');
+  state.isCreator = false;
+  pendingCreatorCallback = null;
+  renderCreatorPill();
+  showToast('Creator Mode locked (View-only mode active).', 'info');
+}
+
+async function handlePinSubmit(event) {
+  event.preventDefault();
+
+  const input = document.getElementById('creatorPinInput');
+  const errEl = document.getElementById('pinErrorMessage');
+  const pin = input ? input.value.trim() : '';
+
+  if (!pin) {
+    if (errEl) {
+      errEl.textContent = 'Please enter your creator passcode';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  try {
+    let valid = false;
+
+    if (state.isOfflineMode) {
+      const localPin = localStorage.getItem('kinpulse_offline_pin') || '7777';
+      valid = pin === localPin;
+    } else {
+      const res = await fetch(`${API_BASE}/api/auth/verify-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin })
+      }).then(r => r.json());
+      valid = !!(res.success && res.valid);
+    }
+
+    if (!valid) {
+      if (errEl) {
+        errEl.textContent = 'Incorrect passcode. Please try again.';
+        errEl.classList.remove('hidden');
+      }
+      if (input) {
+        input.select();
+        input.focus();
+      }
+      return;
+    }
+
+    localStorage.setItem('kinpulse_creator_pin', pin);
+    state.isCreator = true;
+
+    const cb = pendingCreatorCallback;
+    closePinModal(true);
+    renderCreatorPill();
+    showToast('Creator Mode unlocked!', 'success');
+
+    // Refresh settings silently so creator-only fields are populated
+    loadAllData().catch(() => {});
+
+    if (typeof cb === 'function') {
+      cb();
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message || 'Unable to verify passcode';
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+async function handlePasscodeChange() {
+  if (!state.isCreator) {
+    requireCreator(handlePasscodeChange);
+    return;
+  }
+
+  const input = document.getElementById('newPasscodeInput');
+  const newPin = input ? input.value.trim() : '';
+
+  if (newPin.length < 4) {
+    showToast('New passcode must be at least 4 characters.', 'error');
+    return;
+  }
+
+  try {
+    if (state.isOfflineMode) {
+      localStorage.setItem('kinpulse_offline_pin', newPin);
+      localStorage.setItem('kinpulse_creator_pin', newPin);
+    } else {
+      await creatorFetchJson(`${API_BASE}/api/auth/change-pin`, {
+        method: 'PUT',
+        body: JSON.stringify({ newPin })
+      });
+      localStorage.setItem('kinpulse_creator_pin', newPin);
+    }
+
+    if (input) input.value = '';
+    showToast('Creator Passcode updated successfully!', 'success');
+  } catch (err) {
+    showToast(err.message || 'Failed to update passcode', 'error');
   }
 }
